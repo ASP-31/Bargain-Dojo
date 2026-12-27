@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0c1512" />
+  <meta name="description" content="Learn spoken Malayalam by haggling with an AI seller." />
+  <title>Bargain Dojo — haggle in Malayalam</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🤝</text></svg>" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main id="app">
+    <!-- Home -->
+    <section id="home" class="screen home">
+      <header class="brand">
+        <div class="logo" aria-hidden="true">🤝</div>
+        <h1>Bargain Dojo</h1>
+        <p class="tagline">Learn spoken Malayalam by haggling for real.</p>
+      </header>
+      <div id="sellers" class="sellers" aria-label="Choose a seller"></div>
+      <p class="footnote">Hold the mic and speak Malayalam, Manglish or English. The seller answers by voice, the price moves, and you get a scorecard at the end.</p>
+    </section>
+
+    <!-- Game -->
+    <section id="game" class="screen game hidden" aria-label="Haggle">
+      <header class="hud">
+        <button id="quit" class="ghost" type="button" aria-label="Leave this haggle">←</button>
+        <div class="hud-seller">
+          <span id="seller-emoji" class="emoji" aria-hidden="true"></span>
+          <div class="hud-names">
+            <div id="seller-name" class="seller-name"></div>
+            <div id="seller-role" class="seller-role"></div>
+          </div>
+        </div>
+        <div class="price" aria-live="polite" aria-label="Current price"><span class="rupee">₹</span><span id="price">—</span></div>
+      </header>
+
+      <div class="meter-row">
+        <span class="meter-label" id="patience-label">Patience</span>
+        <div class="meter" id="patience-meter" role="meter" aria-labelledby="patience-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+          <div id="patience-fill" class="meter-fill" data-level="high"></div>
+        </div>
+        <span id="patience-num" class="meter-num" aria-hidden="true">100</span>
+      </div>
+
+      <div id="transcript" class="transcript" role="log" aria-live="polite" aria-label="Conversation"></div>
+
+      <div id="hint-card" class="hint-card hidden" aria-live="polite"></div>
+
+      <footer class="controls">
+        <div id="status" class="status" role="status">Loading…</div>
+        <div class="top-actions">
+          <button id="hint-btn" class="pill" type="button">💡 Hint</button>
+          <button id="deal-btn" class="pill deal" type="button">🤝 Deal</button>
+          <button id="walk-btn" class="pill walk" type="button">🚶 Walk away</button>
+        </div>
+        <div id="text-fallback" class="text-row hidden">
+          <input id="text-input" type="text" placeholder="Type your offer in Malayalam, Manglish or English…" autocomplete="off" autocapitalize="off" enterkeyhint="send" aria-label="Type what you want to say" />
+          <button id="text-send" class="pill send" type="button">Send</button>
+        </div>
+        <button id="mic" class="mic" type="button" aria-label="Hold to talk">
+          <span class="mic-icon" aria-hidden="true">🎤</span>
+          <span id="mic-label">Hold to talk</span>
+        </button>
+      </footer>
+    </section>
+
+    <!-- Scorecard -->
+    <section id="score" class="screen score hidden" aria-label="Scorecard">
+      <div class="score-card">
+        <div id="score-emoji" class="score-emoji" aria-hidden="true">🤝</div>
+        <h2 id="score-title">Deal!</h2>
+        <p id="score-sub" class="score-sub"></p>
+        <div class="score-stats">
+          <div class="stat">
+            <div class="stat-label">Final price</div>
+            <div class="stat-value" id="score-price">—</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">You saved</div>
+            <div class="stat-value accent" id="score-saved">₹0</div>
+          </div>
+        </div>
+        <div id="score-phrases-block">
+          <h3>2 phrases to practise</h3>
+          <ul id="score-phrases" class="phrases"></ul>
+        </div>
+        <button id="again-btn" class="primary" type="button">Haggle again</button>
+      </div>
+    </section>
+
+    <div id="toast" class="toast hidden" role="alert"></div>
+  </main>
+  <script src="app.js" type="module"></script>
+</body>
+</html>
