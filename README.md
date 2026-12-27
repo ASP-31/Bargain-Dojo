@@ -105,7 +105,18 @@ All request and response bodies are JSON. Turn audio is sent as a base64 data UR
 | `GET` | `/api/hint/:sessionId` | — | Next suggested phrase `{ malayalam, roman, english }` (cycles through the seller's list) |
 | `GET` | `/api/score/:sessionId` | — | Scorecard `{ outcome, askingPrice, finalPrice, lastPrice, saved, patience, turns, phrases[2] }`; 409 while the game is active |
 
-Errors: `400` bad input, `404` unknown session/seller, `409` game already over or seller still replying, `500` missing `SARVAM_API_KEY`, `502` Sarvam unreachable or returned bad output after retry.
+Errors: `400` bad input, `404` unknown or expired session, `409` game already over, seller still replying, or turn limit reached (`code: "turn_limit"`), `413` recording or request too large, `429` rate limited, `500` missing `SARVAM_API_KEY`, `502` Sarvam unreachable or returned bad output after retry.
+
+## Limits and abuse protection
+
+Sarvam credits are protected on four fronts, all enforced server-side before any paid call is made:
+
+- **Per-IP rate limits** — 60 API requests per minute on all `/api` routes, and 15 per minute on the paid routes (`POST /api/session`, `POST /api/turn`, `POST /api/action`, `GET /api/score`). Over the limit returns `429` with `Retry-After`. `trust proxy` is set to 1 hop so `req.ip` is the real client behind Render/nginx.
+- **Turn limit** — at most 24 player turns or button actions per session. The next attempt ends the haggle as walked (so the scorecard still loads) and returns `409` with `code: "turn_limit"`; the browser goes straight to the scorecard.
+- **Session expiry** — sessions expire after 60 minutes of inactivity, checked on every request and swept every minute.
+- **Upload size limits** — JSON bodies are capped at 3 MB, decoded audio at 2 MB (roughly a minute of Opus, far more than the 25 s client cap), and typed text at 300 characters. Oversized input is rejected with `413` before STT is called.
+
+Tunable via environment variables: `SESSION_TTL_MS` (default 3600000), `MAX_TURNS_PER_SESSION` (default 24), `RATE_LIMIT_API_PER_MIN` (default 60), `RATE_LIMIT_PAID_PER_MIN` (default 15). The limiter is in-memory per process, which matches a single always-on Node server; use Redis if you ever run multiple instances.
 
 ## Scorecard
 
@@ -122,6 +133,6 @@ When the game ends, the server builds the result from the final state (final pri
 
 ## Known limits
 
-- Sessions are in memory and never evicted; add a TTL sweep if you run this long-term.
-- Turn audio travels as base64 JSON inside Express's 20 MB body limit; 25 seconds of Opus is well under that.
+- Sessions and rate-limit counters live in memory of one process; they reset on restart and are not shared across instances. Run a single always-on Node server (Render web service, Fly, a VPS), not serverless.
+- Turn audio travels as base64 JSON (see the size limits above).
 - The scorecard phrases are generated once per session and cached on the session.

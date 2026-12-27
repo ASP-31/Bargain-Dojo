@@ -15,11 +15,66 @@ try {
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '20mb' }));
+// One reverse proxy hop (Render/nginx) in front, so req.ip is the real client for rate limiting.
+app.set('trust proxy', 1);
+// 25 s of audio is ~200 KB as webm/opus, and the client sends it base64 in JSON.
+app.use(express.json({ limit: '3mb' }));
 app.use(express.static(path.join(ROOT, 'public')));
 
-// ponytail: sessions live in memory and are never evicted; add a TTL sweep if this runs long-term.
+function envNumber(name, fallback) {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+const SESSION_TTL_MS = envNumber('SESSION_TTL_MS', 60 * 60 * 1000);
+const MAX_TURNS = envNumber('MAX_TURNS_PER_SESSION', 24);
+const MAX_AUDIO_BYTES = 2_000_000;
+const RATE_API_PER_MIN = envNumber('RATE_LIMIT_API_PER_MIN', 60);
+const RATE_PAID_PER_MIN = envNumber('RATE_LIMIT_PAID_PER_MIN', 15);
+
+// Sessions live in memory (single always-on process); expired ones are swept lazily and by timer.
 const sessions = new Map();
+
+// ---------- rate limiting (in-memory, per IP) ----------
+// ponytail: per-process fixed windows; move to Redis if we ever run more than one instance.
+const apiHits = new Map();
+const paidHits = new Map();
+
+function hit(map, key, limit, windowMs = 60_000) {
+  const now = Date.now();
+  let b = map.get(key);
+  if (!b || now >= b.resetAt) {
+    b = { count: 0, resetAt: now + windowMs };
+    map.set(key, b);
+  }
+  b.count++;
+  return { allowed: b.count <= limit, retryAfter: Math.max(1, Math.ceil((b.resetAt - now) / 1000)) };
+}
+
+function rateLimit(map, limit) {
+  return (req, res, next) => {
+    const { allowed, retryAfter } = hit(map, req.ip || 'unknown', limit);
+    if (!allowed) {
+      res.set('Retry-After', String(retryAfter));
+      return res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+    }
+    next();
+  };
+}
+
+export function resetRateLimits() {
+  apiHits.clear();
+  paidHits.clear();
+}
+
+const apiLimiter = rateLimit(apiHits, RATE_API_PER_MIN);
+const paidLimiter = rateLimit(paidHits, RATE_PAID_PER_MIN);
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, s] of sessions) if (now - s.lastActive > SESSION_TTL_MS) sessions.delete(id);
+  for (const map of [apiHits, paidHits]) for (const [k, b] of map) if (now >= b.resetAt) map.delete(k);
+}, 60_000).unref();
 
 const INTENTS = new Set(['offer', 'accept', 'walk', 'chat', 'insult']);
 const MALAYALAM = /[\u0D00-\u0D7F]/;
@@ -183,11 +238,14 @@ function upstreamFail(res, err) {
 }
 
 function findSession(req, res) {
-  const s = sessions.get(req.body?.sessionId ?? req.params.sessionId);
-  if (!s) {
-    res.status(404).json({ error: 'Session not found. Start a new game.' });
+  const id = req.body?.sessionId ?? req.params.sessionId;
+  const s = typeof id === 'string' ? sessions.get(id) : undefined;
+  if (!s || Date.now() - s.lastActive > SESSION_TTL_MS) {
+    if (s) sessions.delete(id);
+    res.status(404).json({ error: 'Session not found or expired. Start a new game.' });
     return null;
   }
+  s.lastActive = Date.now();
   return s;
 }
 
@@ -238,17 +296,26 @@ function scoreBase(session) {
     lastPrice: st.currentPrice,
     saved: won ? st.askingPrice - st.finalPrice : 0,
     patience: st.patience,
-    turns: session.history.filter((h) => h.who === 'player').length,
+    turns: session.turns,
   };
 }
 
+function turnLimitReached(session, res) {
+  if (session.turns < MAX_TURNS) return false;
+  session.state = { ...session.state, status: 'walked' };
+  res.status(409).json({ error: 'This haggle hit the turn limit. Start a new game.', code: 'turn_limit' });
+  return true;
+}
+
 // ---------- routes ----------
+
+app.use('/api', apiLimiter);
 
 app.get('/api/sellers', (_req, res) => {
   res.json(Object.values(SELLERS).map(publicSeller));
 });
 
-app.post('/api/session', async (req, res) => {
+app.post('/api/session', paidLimiter, async (req, res) => {
   const id = req.body?.seller ?? DEFAULT_SELLER;
   const seller = typeof id === 'string' && Object.hasOwn(SELLERS, id) ? SELLERS[id] : null;
   if (!seller) return res.status(400).json({ error: 'Unknown seller.' });
@@ -264,6 +331,8 @@ app.post('/api/session', async (req, res) => {
       hintIndex: 0,
       score: null,
       busy: false,
+      turns: 0,
+      lastActive: Date.now(),
     });
     res.json({ sessionId, seller: publicSeller(seller), opening: seller.opening, audio, state: publicState(state) });
   } catch (err) {
@@ -271,12 +340,13 @@ app.post('/api/session', async (req, res) => {
   }
 });
 
-app.post('/api/turn', async (req, res) => {
+app.post('/api/turn', paidLimiter, async (req, res) => {
   const { audio, text } = req.body ?? {};
   const session = findSession(req, res);
   if (!session) return;
   if (session.state.status !== 'active') return res.status(409).json({ error: 'This haggle is over. Start a new game.' });
   if (session.busy) return res.status(409).json({ error: 'The seller is still replying.' });
+  if (turnLimitReached(session, res)) return;
 
   const typed = typeof text === 'string' ? text.trim().slice(0, 300) : '';
   let audioBuf = null;
@@ -288,6 +358,9 @@ app.post('/api/turn', async (req, res) => {
       audioBuf = Buffer.from(audio.slice(comma + 1), 'base64');
       mime = meta.slice(0, -';base64'.length).split(';')[0] || 'audio/webm';
     }
+  }
+  if (audioBuf && audioBuf.length > MAX_AUDIO_BYTES) {
+    return res.status(413).json({ error: 'Recording is too large. Keep it under 25 seconds.' });
   }
   if (!typed && !(audioBuf && audioBuf.length > 0)) {
     return res.status(400).json({ error: 'No audio or text received.' });
@@ -308,6 +381,7 @@ app.post('/api/turn', async (req, res) => {
     const audioUrl = await say(session, line);
 
     session.state = result.state;
+    session.turns++;
     remember(session, transcript, line);
     res.json({
       transcript,
@@ -324,13 +398,14 @@ app.post('/api/turn', async (req, res) => {
   }
 });
 
-app.post('/api/action', async (req, res) => {
+app.post('/api/action', paidLimiter, async (req, res) => {
   const { action } = req.body ?? {};
   const session = findSession(req, res);
   if (!session) return;
   if (action !== 'deal' && action !== 'walk') return res.status(400).json({ error: 'Action must be "deal" or "walk".' });
   if (session.state.status !== 'active') return res.status(409).json({ error: 'This haggle is over. Start a new game.' });
   if (session.busy) return res.status(409).json({ error: 'The seller is still replying.' });
+  if (turnLimitReached(session, res)) return;
 
   session.busy = true;
   try {
@@ -343,6 +418,7 @@ app.post('/api/action', async (req, res) => {
     const audioUrl = await say(session, line);
 
     session.state = result.state;
+    session.turns++;
     remember(session, action === 'deal' ? 'Deal.' : 'Walked away.', line);
     res.json({ action: result.action, reply: line, audio: audioUrl, state: publicState(result.state) });
   } catch (err) {
@@ -359,7 +435,7 @@ app.get('/api/hint/:sessionId', (req, res) => {
   res.json(hints[session.hintIndex++ % hints.length]);
 });
 
-app.get('/api/score/:sessionId', async (req, res) => {
+app.get('/api/score/:sessionId', paidLimiter, async (req, res) => {
   const session = findSession(req, res);
   if (!session) return;
   if (session.state.status === 'active') return res.status(409).json({ error: 'Finish the haggle to see your scorecard.' });
@@ -379,6 +455,15 @@ app.get('/api/score/:sessionId', async (req, res) => {
 });
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
+
+// Body-parser failures should come back as JSON, not an HTML error page.
+app.use((err, _req, res, next) => {
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request is too large. Keep recordings under 25 seconds.' });
+  }
+  if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON body.' });
+  next(err);
+});
 
 const PORT = process.env.PORT || 3000;
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

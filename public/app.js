@@ -43,7 +43,7 @@ async function api(url, { method = 'GET', body } = {}) {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw Object.assign(new Error(data.message || data.error || 'Something went wrong. Try again.'), { status: res.status });
+    throw Object.assign(new Error(data.message || data.error || 'Something went wrong. Try again.'), { status: res.status, code: data.code });
   }
   return data;
 }
@@ -416,6 +416,10 @@ function handleError(err) {
   if (err?.status === 404) {
     showToast(err.message);
     return goHome();
+  }
+  if (err?.code === 'turn_limit') {
+    showToast(err.message);
+    return finishGame();
   }
   showToast(err?.message || 'Something went wrong. Try again.');
   if (app.sessionId) idle();

@@ -1,5 +1,5 @@
 // Full-loop tests against a local mock of the Sarvam API (no real key or credits needed).
-import { test, before, after } from 'node:test';
+import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 
@@ -74,14 +74,21 @@ before(async () => {
   mockServer = await startMock();
   process.env.SARVAM_BASE_URL = `http://127.0.0.1:${mockServer.address().port}`;
   process.env.SARVAM_API_KEY = 'test-key';
+  process.env.SESSION_TTL_MS = '1000';
+  process.env.MAX_TURNS_PER_SESSION = '3';
+  process.env.RATE_LIMIT_PAID_PER_MIN = '8';
   const mod = await import('../server.js');
-  helpers = { validReading: mod.validReading, validLine: mod.validLine };
+  helpers = { validReading: mod.validReading, validLine: mod.validLine, resetRateLimits: mod.resetRateLimits };
   const { extractJSON } = await import('../src/sarvam.js');
   helpers.extractJSON = extractJSON;
   appServer = await new Promise((resolve) => {
     const s = mod.app.listen(0, '127.0.0.1', () => resolve(s));
   });
   base = `http://127.0.0.1:${appServer.address().port}`;
+});
+
+beforeEach(() => {
+  helpers.resetRateLimits();
 });
 
 after(() => {
@@ -260,6 +267,70 @@ test('input validation: unknown session, bad action, unknown seller, score befor
   assert.equal((await call('POST', '/api/session', { seller: 'constructor' })).status, 400);
   assert.equal((await call('POST', '/api/turn', { sessionId: start.sessionId })).status, 400);
   assert.equal((await call('GET', `/api/score/${start.sessionId}`)).status, 409);
+});
+
+test('per-IP rate limit rejects paid calls with 429 once the budget is spent', async () => {
+  // RATE_LIMIT_PAID_PER_MIN is 8 in tests; invalid actions still count against the paid bucket.
+  for (let i = 0; i < 8; i++) {
+    const r = await call('POST', '/api/action', { sessionId: 'nope', action: 'fly' });
+    assert.equal(r.status, 404);
+  }
+  mock.requests.length = 0;
+  const blocked = await call('POST', '/api/session', { seller: 'auto' });
+  assert.equal(blocked.status, 429);
+  assert.match(blocked.data.error, /Too many requests/);
+  assert.equal(mock.requests.length, 0, 'rate-limited request must not reach Sarvam');
+  // Cheap read endpoints still work inside the wider API budget.
+  assert.equal((await call('GET', '/api/sellers')).status, 200);
+});
+
+test('turn limit ends the haggle and blocks further paid turns', async () => {
+  const start = await newGame('auto'); // MAX_TURNS_PER_SESSION is 3 in tests
+  for (let i = 0; i < 3; i++) {
+    const r = await call('POST', '/api/turn', { sessionId: start.sessionId, text: 'vanakkam' });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.state.status, 'active');
+  }
+  mock.requests.length = 0;
+  const over = await call('POST', '/api/turn', { sessionId: start.sessionId, text: 'vanakkam' });
+  assert.equal(over.status, 409);
+  assert.equal(over.data.code, 'turn_limit');
+  assert.equal(mock.requests.length, 0, 'turn-limited request must not reach Sarvam');
+  const acted = await call('POST', '/api/action', { sessionId: start.sessionId, action: 'walk' });
+  assert.equal(acted.status, 409);
+
+  const score = await call('GET', `/api/score/${start.sessionId}`);
+  assert.equal(score.status, 200);
+  assert.equal(score.data.outcome, 'walked');
+  assert.equal(score.data.turns, 3);
+});
+
+test('oversized audio is rejected before any Sarvam call and the turn is not charged', async () => {
+  const start = await newGame('auto');
+  mock.requests.length = 0;
+  const big = `data:audio/webm;base64,${Buffer.alloc(2_000_001).toString('base64')}`;
+  const r = await call('POST', '/api/turn', { sessionId: start.sessionId, audio: big });
+  assert.equal(r.status, 413);
+  assert.equal(mock.requests.length, 0);
+  const huge = await call('POST', '/api/turn', { sessionId: start.sessionId, text: 'x'.repeat(3_200_000) });
+  assert.equal(huge.status, 413);
+  assert.match(huge.data.error, /too large/i);
+  assert.equal(mock.requests.length, 0);
+
+  // Game state untouched: a normal (tiny) recording still works.
+  const ok = await call('POST', '/api/turn', { sessionId: start.sessionId, audio: `data:audio/webm;base64,${Buffer.from('tiny-clip').toString('base64')}` });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.state.currentPrice, 100);
+});
+
+test('sessions expire after inactivity', async () => {
+  const start = await newGame('auto');
+  await new Promise((r) => setTimeout(r, 1150)); // SESSION_TTL_MS is 1000 in tests
+  const hint = await call('GET', `/api/hint/${start.sessionId}`);
+  assert.equal(hint.status, 404);
+  assert.match(hint.data.error, /expired/);
+  const turn = await call('POST', '/api/turn', { sessionId: start.sessionId, text: 'hi' });
+  assert.equal(turn.status, 404);
 });
 
 test('validators reject malformed model output', () => {
