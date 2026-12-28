@@ -10,3 +10,6 @@ services:
     envVars:
       - key: SARVAM_API_KEY
         sync: false
+      # Global daily cap on paid Sarvam calls across all users (app default is 600 when unset).
+      - key: DAILY_PAID_CAP
+        value: 600

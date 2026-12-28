@@ -60,6 +60,8 @@ Create a `.env` file in the project root:
 
 ```env
 SARVAM_API_KEY=your_key_here
+# optional: global daily cap across all users on paid Sarvam calls (default 600)
+DAILY_PAID_CAP=600
 ```
 
 Start the server and open <http://localhost:3000>:
@@ -295,13 +297,15 @@ Deploy as a **single always-on Node web service** such as [Render](https://rende
 
 ### Render (Blueprint)
 
-The repository includes [`render.yaml`](render.yaml), which sets the runtime, build command (`npm ci --omit=dev`), start command (`npm start`) and a `SARVAM_API_KEY` environment variable prompt.
+The repository includes [`render.yaml`](render.yaml), which sets the runtime, build command (`npm ci --omit=dev`), start command (`npm start`), a `SARVAM_API_KEY` environment variable prompt and the `DAILY_PAID_CAP` default (`600`; change it in the Render dashboard or in `render.yaml` to raise or lower the global daily cap).
 
 1. On Render, choose **New → Blueprint** and select this repository.
 2. Enter `SARVAM_API_KEY` when prompted.
 3. After the first build, open `https://<service-name>.onrender.com`.
 
-**Manual setup instead:** create a **Web Service** with runtime Node, build command `npm ci --omit=dev`, start command `npm start`, health check path `/api/sellers`, and the `SARVAM_API_KEY` environment variable.
+**Manual setup instead:** create a **Web Service** with runtime Node, build command `npm ci --omit=dev`, start command `npm start`, health check path `/api/sellers`, and the `SARVAM_API_KEY` environment variable (optionally `DAILY_PAID_CAP`, default `600`).
+
+When the daily cap is hit, the app shows **"The dojo is closed for today"** for every user until the counter resets at UTC midnight.
 
 - Render serves the app over HTTPS, so the microphone works on phones.
 - Free instances sleep after a period of inactivity; the first request after idling takes roughly 30–60 seconds to wake.
