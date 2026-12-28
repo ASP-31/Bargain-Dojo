@@ -129,6 +129,7 @@ Classify ONLY the customer's last message. Return ONLY one JSON object:
 - "polite": true when the customer is respectful or softens the request — uses words like ദയവായി, please, ചേട്ടാ, ചേച്ചി, സാറേ, നന്ദി, thanks, അല്ലേ — or a gentle tone. Insults and rude demands are false.
 
 Rules:
+- If the customer names any amount of money (even with "okay", "please" or "fine", e.g. "ninety rupees okay?"), it is "offer" with that amount. Use "accept" only when they agree without naming their own amount.
 - Use the earlier lines only as context to understand the last message.
 - Never treat the seller's price as the customer's offer.
 - If the customer offers more than the current price, still use "offer" with their number.
