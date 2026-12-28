@@ -2,6 +2,8 @@
 
 **Learn spoken Malayalam by haggling with AI sellers.**
 
+**Live demo:** [bargain-dojo.onrender.com](https://bargain-dojo.onrender.com) — free Render instance; the first visit after idle takes ~30–60 seconds to wake.
+
 ![Node.js >= 20.12](https://img.shields.io/badge/Node.js-%E2%89%A520.12-3c873a?logo=node.js&logoColor=white)
 ![Express 5](https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white)
 ![Sarvam AI](https://img.shields.io/badge/Sarvam%20AI-STT%20%2B%20chat%20%2B%20TTS-ff8a3d)
@@ -301,9 +303,9 @@ The repository includes [`render.yaml`](render.yaml), which sets the runtime, bu
 
 1. On Render, choose **New → Blueprint** and select this repository.
 2. Enter `SARVAM_API_KEY` when prompted.
-3. After the first build, open `https://<service-name>.onrender.com`.
+3. After the first build, open the service URL. The current deployment is live at <https://bargain-dojo.onrender.com>.
 
-**Manual setup instead:** create a **Web Service** with runtime Node, build command `npm ci --omit=dev`, start command `npm start`, health check path `/api/sellers`, and the `SARVAM_API_KEY` environment variable (optionally `DAILY_PAID_CAP`, default `600`).
+**Manual setup instead:** create a **Web Service** with runtime Node, branch `main`, build command `npm ci --omit=dev`, start command `node server.js` (`npm start`), health check path `/api/sellers`, and the `SARVAM_API_KEY` environment variable (optionally `DAILY_PAID_CAP`, default `600`).
 
 When the daily cap is hit, the app shows **"The dojo is closed for today"** for every user until the counter resets at UTC midnight.
 
