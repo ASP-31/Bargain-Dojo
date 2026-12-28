@@ -478,8 +478,32 @@ app.use((err, _req, res, next) => {
 });
 
 const PORT = process.env.PORT || 3000;
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  app.listen(PORT, () => console.log(`Bargain Dojo → http://localhost:${PORT}`));
+const isMain =
+  process.argv[1] &&
+  pathToFileURL(path.resolve(process.argv[1])).href.toLowerCase() === import.meta.url.toLowerCase();
+
+if (isMain) {
+  const server = app.listen(PORT, () => console.log(`Bargain Dojo → http://localhost:${PORT}`));
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`Port ${PORT} is already in use. Is another Bargain Dojo server still running?`);
+    } else {
+      console.error(err.message);
+    }
+    process.exit(1);
+  });
+
+  let stopping = false;
+  const shutdown = (signal) => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`\n${signal} received, closing server...`);
+    server.close(() => process.exit(0));
+    // Don't hang forever if a browser keeps a connection open.
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
 export { app };
