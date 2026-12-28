@@ -38,6 +38,7 @@ Bargain Dojo is a mobile-first voice game for practising conversational Malayala
 - **Hints while you play.** Each seller offers cycling Malayalam phrases with Manglish romanization and English meaning.
 - **Personal scorecard.** Final price, rupees saved, outcome, and two tailored phrases to practise.
 - **Safe failure.** Invalid model output makes the seller ask you to repeat with no penalty; a failed Sarvam call leaves the game state untouched.
+- **Credit guardrails.** Per-IP rate limits, a per-session turn cap, session expiry, upload caps and a global daily cap on paid Sarvam calls keep credits from being drained.
 - **Bilingual transcript.** Every seller line is shown in Malayalam script, Manglish and English.
 
 ## Sellers
@@ -177,6 +178,7 @@ All request and response bodies are JSON. Audio is sent as a base64 data URL. Ev
 | Method | Path | Request body | Response |
 | --- | --- | --- | --- |
 | `GET` | `/api/sellers` | — | Public seller list: id, names, role, emoji, blurb, asking price, opening line |
+| `GET` | `/api/status` | — | `{ closed, paidCallsToday, dailyCap }`: whether the global daily paid-call cap is spent; used by the home screen |
 | `POST` | `/api/session` | `{ "seller": "auto" \| "fish" }` | `{ sessionId, seller, opening, audio, state }` |
 | `POST` | `/api/turn` | `{ "sessionId", "audio" }` or `{ "sessionId", "text" }` | `{ transcript, reading, action, reply, audio, state }`, or `{ retry: true, transcript, reply, audio, state }` when the speech could not be understood as a valid move |
 | `POST` | `/api/action` | `{ "sessionId", "action": "deal" \| "walk" }` | `{ action, reply, audio, state }` |
@@ -218,6 +220,7 @@ Shapes:
 | `429` | Rate limit exceeded; the response includes `Retry-After` |
 | `500` | Server is missing `SARVAM_API_KEY` |
 | `502` | Sarvam unreachable or returned unusable output after retry |
+| `503` | Global daily paid-call cap reached: `{ "error": "The dojo is closed for today.", "code": "daily_cap" }`, with `Retry-After` seconds until UTC midnight |
 
 ## Scorecard
 
@@ -231,6 +234,7 @@ Sarvam credits are protected server-side, before any paid API call is made:
 | --- | --- | --- |
 | Per-IP rate limit, all `/api` routes | 60 requests/min | Fixed window, in memory |
 | Per-IP rate limit, paid routes | 15 requests/min | `POST /api/session`, `POST /api/turn`, `POST /api/action`, `GET /api/score` |
+| Global daily paid-call cap | 600 Sarvam requests per UTC day | Set by `DAILY_PAID_CAP`. Every STT, chat or TTS HTTP attempt counts, including retries, across all users and IPs. Resets at UTC midnight (5:30 AM IST) |
 | Turns per session | 24 | Player messages plus button actions. The next attempt ends the haggle as `walked` (so the scorecard still loads) and returns `409` with `code: "turn_limit"` |
 | Session idle expiry | 60 minutes | Checked on every request and swept every minute |
 | JSON request body | 3 MB | Oversized requests return `413` as JSON |
@@ -238,7 +242,9 @@ Sarvam credits are protected server-side, before any paid API call is made:
 | Typed text per turn | 300 characters | Truncated |
 | Recording length (client) | 25 seconds | Auto-stops; Sarvam STT accepts up to 30 seconds |
 
-Spoofed client addresses are limited because `trust proxy` is set to one hop, matching a single reverse proxy such as Render. Rate-limit counters and sessions live in the server process; see [Design notes and limitations](#design-notes-and-limitations).
+When the daily cap is spent, no further Sarvam request leaves the server. Session creation and turns answer `503` with `{ "error": "The dojo is closed for today.", "code": "daily_cap" }` and a `Retry-After` header. The home screen replaces the seller cards with "The dojo is closed for today" (read from `GET /api/status`), and a mid-game attempt shows the same message as a toast. Hints still work, and if the cap is reached while generating scorecard phrases the scorecard falls back to the seller's hints.
+
+Spoofed client addresses are limited because `trust proxy` is set to one hop, matching a single reverse proxy such as Render. Rate-limit counters, sessions and the daily cap counter live in the server process; see [Design notes and limitations](#design-notes-and-limitations).
 
 ## Configuration
 
@@ -251,6 +257,7 @@ Spoofed client addresses are limited because `trust proxy` is set to one hop, ma
 | `MAX_TURNS_PER_SESSION` | `24` | Maximum player turns and actions per session |
 | `RATE_LIMIT_API_PER_MIN` | `60` | Per-IP request budget for all `/api` routes |
 | `RATE_LIMIT_PAID_PER_MIN` | `15` | Per-IP request budget for Sarvam-backed routes |
+| `DAILY_PAID_CAP` | `600` | Global maximum Sarvam API request attempts per UTC day across all users (`0` closes the app immediately, non-numeric values fall back to 600) |
 
 ## Sarvam AI integration
 
@@ -266,6 +273,7 @@ Notes:
 
 - STT commonly returns spoken numbers as digits (`എൺപത്` → `80`); the classifier prompt handles both digit and word forms.
 - Dialogue prompts require numbers to be written as Malayalam words in Malayalam script so TTS reads them naturally, and the reply is checked for Malayalam script before use.
+- Every STT, chat and TTS HTTP attempt, retries included, is checked against and counted toward `DAILY_PAID_CAP` before it is sent.
 - In live testing, a full voice turn (STT, classification, dialogue, TTS) took roughly 0.9–1.8 seconds server-side, and speech with added noise down to 5 dB SNR was still transcribed correctly.
 
 ## Testing
@@ -274,10 +282,10 @@ Notes:
 npm test
 ```
 
-The suite has 31 tests and runs fully offline using Node's built-in test runner. No key, network or credits are required: `test/server.test.js` starts a local HTTP mock of the Sarvam API and points the server at it through `SARVAM_BASE_URL`.
+The suite has 32 tests and runs fully offline using Node's built-in test runner. No key, network or credits are required: `test/server.test.js` starts a local HTTP mock of the Sarvam API and points the server at it through `SARVAM_BASE_URL`.
 
 - **Price engine (18 tests):** every rule and boundary in the table above, including counter rounding, the politeness bonus, lowball floors, callback rules, finished-game behaviour and the full 80 → 100 → 90 worked example.
-- **HTTP integration (13 tests):** full auto and fish haggles through the real routes, hints cycling, invalid model output producing a retry with no state change, walk-away callback then game over, hidden minimum never reaching the LLM or the client, upstream failures retried once and leaving state untouched, input validation, rate limiting, turn cap, oversized uploads and session expiry.
+- **HTTP integration (14 tests):** full auto and fish haggles through the real routes, hints cycling, invalid model output producing a retry with no state change, walk-away callback then game over, hidden minimum never reaching the LLM or the client, upstream failures retried once and leaving state untouched, input validation, rate limiting, turn cap, oversized uploads, session expiry, and the global daily cap (default 600, blocked calls returning `503` "The dojo is closed for today." with no upstream request leaving the server).
 
 The live Sarvam pipeline was also verified end to end against the real API: session opening audio, text turns, voice turns with Malayalam and mixed-English phrases, a noisy-room simulation, and scorecard generation.
 
@@ -313,7 +321,7 @@ The repository includes [`render.yaml`](render.yaml), which sets the runtime, bu
 
 ## Design notes and limitations
 
-- **In-memory state is deliberate.** Sessions, scorecards and rate-limit counters live in one Node process: no database, no login, no external services beyond Sarvam. Restarting the server clears active games. To run multiple instances, move sessions and counters to a shared store such as Redis or Postgres.
+- **In-memory state is deliberate.** Sessions, scorecards, rate-limit counters and the global daily paid-call counter live in one Node process: no database, no login, no external services beyond Sarvam. Restarting the server clears active games and resets the daily counter, which also rolls over at UTC midnight. To run multiple instances, move sessions and counters to a shared store such as Redis or Postgres.
 - **The model is kept on a short leash.** The classifier returns a small, validated object; the dialogue model receives the engine's decision and writes one line; the engine alone changes money and patience. Hidden minimums never enter a prompt.
 - **Audio travels as base64 JSON.** This removes multipart parsing from the server and keeps `express` the only dependency. Request and audio size caps keep the cost bounded; 25 seconds of Opus is around 200 KB.
 - **Turn audio is untrusted input.** Type and size are checked before STT, empty transcripts and invalid model JSON become a polite "say that again", and any upstream failure leaves the session unchanged.

@@ -27,12 +27,53 @@ const EXT_BY_MIME = {
   'audio/amr': 'amr',
 };
 
+// Global daily budget of Sarvam requests across all users (in-memory, resets at UTC midnight).
+// Every HTTP attempt counts, including retries, so wasted calls cannot slip past the cap.
+const DEFAULT_DAILY_PAID_CAP = 600;
+let paidCallsToday = 0;
+let paidDay = '';
+
+const utcDay = () => new Date().toISOString().slice(0, 10);
+
+export function dailyPaidCap() {
+  const raw = process.env.DAILY_PAID_CAP;
+  if (raw === undefined || raw === '') return DEFAULT_DAILY_PAID_CAP;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : DEFAULT_DAILY_PAID_CAP;
+}
+
+// Rolls the counter over at UTC midnight and reports the current budget.
+export function paidBudget() {
+  const day = utcDay();
+  if (day !== paidDay) {
+    paidDay = day;
+    paidCallsToday = 0;
+  }
+  const cap = dailyPaidCap();
+  return { day, paidCallsToday, dailyCap: cap, closed: paidCallsToday >= cap };
+}
+
+export function resetDailyPaidCalls() {
+  paidCallsToday = 0;
+  paidDay = utcDay();
+}
+
+export function closedForToday() {
+  return Object.assign(new Error('The dojo is closed for today.'), { code: 'daily_cap' });
+}
+
+function takePaidCall() {
+  if (paidBudget().closed) throw closedForToday();
+  paidCallsToday++;
+}
+
 // One retry on timeout / network error / 429 / 5xx. Other 4xx fail fast.
 async function callSarvam(path, { headers = {}, body, timeoutMs = 20000 }) {
   const key = process.env.SARVAM_API_KEY;
   if (!key) throw new Error('SARVAM_API_KEY is not set. Add it to .env and restart.');
   let lastErr;
   for (let attempt = 0; attempt < 2; attempt++) {
+    takePaidCall(); // throws before any HTTP request when the daily cap is spent
     try {
       const res = await fetch(`${baseUrl()}${path}`, {
         method: 'POST',

@@ -79,8 +79,10 @@ before(async () => {
   process.env.RATE_LIMIT_PAID_PER_MIN = '8';
   const mod = await import('../server.js');
   helpers = { validReading: mod.validReading, validLine: mod.validLine, resetRateLimits: mod.resetRateLimits };
-  const { extractJSON } = await import('../src/sarvam.js');
+  const { extractJSON, resetDailyPaidCalls, dailyPaidCap } = await import('../src/sarvam.js');
   helpers.extractJSON = extractJSON;
+  helpers.resetDailyPaidCalls = resetDailyPaidCalls;
+  helpers.dailyPaidCap = dailyPaidCap;
   appServer = await new Promise((resolve) => {
     const s = mod.app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -89,6 +91,7 @@ before(async () => {
 
 beforeEach(() => {
   helpers.resetRateLimits();
+  helpers.resetDailyPaidCalls();
 });
 
 after(() => {
@@ -331,6 +334,50 @@ test('sessions expire after inactivity', async () => {
   assert.match(hint.data.error, /expired/);
   const turn = await call('POST', '/api/turn', { sessionId: start.sessionId, text: 'hi' });
   assert.equal(turn.status, 404);
+});
+
+test('global daily cap stops all paid Sarvam calls with a clear message', async () => {
+  const saved = process.env.DAILY_PAID_CAP;
+  try {
+    delete process.env.DAILY_PAID_CAP;
+    assert.equal(helpers.dailyPaidCap(), 600, 'default cap is 600 paid calls per day');
+
+    process.env.DAILY_PAID_CAP = '2';
+    helpers.resetDailyPaidCalls();
+    const start = await newGame('auto'); // paid call 1: opening TTS
+    const statusOpen = await call('GET', '/api/status');
+    assert.deepEqual(statusOpen.data, { closed: false, paidCallsToday: 1, dailyCap: 2 });
+
+    // A text turn costs up to three paid calls (classifier, dialogue, TTS). Only the
+    // classifier (paid call 2) fits in the budget; the turn must then fail cleanly.
+    mock.requests.length = 0;
+    const blockedTurn = await call('POST', '/api/turn', { sessionId: start.sessionId, text: 'enpathu roopaykku pokumo' });
+    assert.equal(blockedTurn.status, 503);
+    assert.equal(blockedTurn.data.error, 'The dojo is closed for today.');
+    assert.equal(blockedTurn.data.code, 'daily_cap');
+    assert.equal(mock.requests.length, 1, 'dialogue and TTS must not be called once the cap is hit');
+
+    const statusClosed = await call('GET', '/api/status');
+    assert.deepEqual(statusClosed.data, { closed: true, paidCallsToday: 2, dailyCap: 2 });
+
+    // Every user is now blocked before any upstream request leaves the server.
+    mock.requests.length = 0;
+    const blockedSession = await call('POST', '/api/session', { seller: 'fish' });
+    assert.equal(blockedSession.status, 503);
+    assert.equal(blockedSession.data.error, 'The dojo is closed for today.');
+    assert.equal(blockedSession.data.code, 'daily_cap');
+    const blockedAgain = await call('POST', '/api/turn', { sessionId: start.sessionId, text: 'hi' });
+    assert.equal(blockedAgain.status, 503);
+    assert.equal(mock.requests.length, 0, 'no Sarvam request may leave after the cap is spent');
+
+    // The failed turn left game state untouched, and free local routes still work.
+    assert.equal((await call('GET', `/api/hint/${start.sessionId}`)).status, 200);
+    assert.equal((await call('GET', `/api/score/${start.sessionId}`)).status, 409);
+  } finally {
+    if (saved === undefined) delete process.env.DAILY_PAID_CAP;
+    else process.env.DAILY_PAID_CAP = saved;
+    helpers.resetDailyPaidCalls();
+  }
 });
 
 test('validators reject malformed model output', () => {

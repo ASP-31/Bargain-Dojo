@@ -100,11 +100,25 @@ function stopAudio() {
 
 // ---------- home ----------
 
+function renderClosed() {
+  const card = el('div', 'closed-card');
+  card.append(
+    el('div', 'closed-emoji', '🌙'),
+    el('div', 'closed-title', 'The dojo is closed for today'),
+    el('p', 'closed-text', 'The daily limit for paid Sarvam calls has been reached. Come back after midnight UTC (5:30 AM IST).')
+  );
+  $('sellers').replaceChildren(card);
+}
+
 async function loadSellers() {
   const wrap = $('sellers');
   wrap.replaceChildren();
   try {
-    const sellers = await api('/api/sellers');
+    const [sellers, status] = await Promise.all([
+      api('/api/sellers'),
+      api('/api/status').catch(() => ({ closed: false })),
+    ]);
+    if (status.closed) return renderClosed();
     for (const s of sellers) wrap.append(sellerCard(s));
   } catch {
     wrap.append(el('p', 'footnote', 'Could not load sellers. Refresh to try again.'));
@@ -348,8 +362,9 @@ async function startGame(sellerId) {
   } catch (err) {
     if (gameToken !== app.gameToken) return;
     releaseMic();
-    showToast(err.message || 'Could not start the game.');
     showScreen('home');
+    if (err?.code === 'daily_cap') return renderClosed();
+    showToast(err.message || 'Could not start the game.');
   }
 }
 

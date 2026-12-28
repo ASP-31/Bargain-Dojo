@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SELLERS, DEFAULT_SELLER, publicSeller } from './src/sellers.js';
 import { createState, publicState, resolveTurn, applyAction } from './src/priceEngine.js';
-import { transcribe, chatJSON, speak } from './src/sarvam.js';
+import { transcribe, chatJSON, speak, paidBudget } from './src/sarvam.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 try {
@@ -231,6 +231,12 @@ Give the two phrases as JSON.`;
 // ---------- helpers ----------
 
 function upstreamFail(res, err) {
+  if (err?.code === 'daily_cap') {
+    // Seconds until the UTC day (and the budget) rolls over.
+    const retryAfter = Math.max(1, 86400 - Math.floor((Date.now() % 86_400_000) / 1000));
+    res.set('Retry-After', String(retryAfter));
+    return res.status(503).json({ error: 'The dojo is closed for today.', code: 'daily_cap' });
+  }
   console.error('[upstream]', err?.message || err);
   if (String(err?.message).includes('SARVAM_API_KEY')) {
     return res.status(500).json({ error: 'Server is not configured: SARVAM_API_KEY is missing.' });
@@ -314,6 +320,11 @@ app.use('/api', apiLimiter);
 
 app.get('/api/sellers', (_req, res) => {
   res.json(Object.values(SELLERS).map(publicSeller));
+});
+
+app.get('/api/status', (_req, res) => {
+  const { closed, paidCallsToday, dailyCap } = paidBudget();
+  res.json({ closed, paidCallsToday, dailyCap });
 });
 
 app.post('/api/session', paidLimiter, async (req, res) => {
