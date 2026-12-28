@@ -1,0 +1,12 @@
+# Render blueprint: one always-on Node web service (not serverless — sessions and rate limits live in memory).
+# Create a Blueprint on Render from the repo and it prompts for SARVAM_API_KEY.
+services:
+  - type: web
+    name: bargain-dojo
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    envVars:
+      - key: SARVAM_API_KEY
+        sync: false

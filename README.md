@@ -31,6 +31,15 @@ Browsers only allow microphone access on `https://` or `http://localhost`. Openi
 
 If mic permission is denied, the text input appears automatically. If the Sarvam API is unreachable, the request is retried once and then the app asks you to try again — your game state is untouched.
 
+### Deploying (Render)
+
+Deploy as a single always-on Node web service, not serverless: sessions and rate-limit counters live in the process memory, so run exactly one instance and don't scale it horizontally.
+
+1. Push this repo to GitHub (public is fine — `.env` is git-ignored and must never be committed; double-check with `git ls-files | grep -i env` before pushing, which should list nothing).
+2. On [Render](https://render.com): **New → Blueprint**, pick the repo, and enter `SARVAM_API_KEY` when prompted (the included `render.yaml` sets the runtime, build and start commands). Or create a **Web Service** manually: runtime Node, build `npm ci --omit=dev`, start `npm start`, health check path `/api/sellers`, env var `SARVAM_API_KEY`.
+3. Render serves the app over HTTPS at `https://<name>.onrender.com`, which is enough for the phone microphone to work. Free instances sleep after idle; the first visit takes ~30–60 s to wake.
+4. Never put the key in the repo or in a client-side file. If it ever lands in a commit, rotate it in the Sarvam dashboard.
+
 ## Architecture
 
 ```
